@@ -2,10 +2,10 @@
 
 **English** · [简体中文](./README.zh-CN.md) · [AI Reference (`llms.txt`)](./llms.txt) · [Changelog](./CHANGELOG.md)
 
-Zero-network text language detector powered by **fastText WASM (`lid.176.ftz`)** — works as a standard npm package (Node.js / Bun / Deno / custom runtimes) or a directly deployable **Cloudflare Worker private RPC** service.
+Zero-network text language detector powered by **fastText WASM (`lid.176.ftz`)** — works as a universal npm package (Node.js / Bun / Deno / Vercel / Browser) or a directly deployable **Cloudflare Worker private RPC** service.
 
 - **176 upstream model labels** out of the box via quantized `lid.176.ftz` (~916 KiB)
-- **Edge & `workerd` native** — zero runtime network fetches, zero dynamic `WebAssembly.compile`, deterministic Emscripten glue
+- **Universal WebAssembly runtime** — runs offline in Node.js, Bun, Deno, browsers / Web Workers, and Cloudflare Workers (`workerd`) with zero runtime network fetches
 - **Sub-millisecond hot path** — ~0.019 ms warm mean in Node.js (`pnpm bench`); 1.70 ms warm mean / 3 ms p95 over Cloudflare Service Binding RPC
 - **Abstains instead of guessing** — conservative single-language script fast path (`ja`, `ko`, `th`, `km`, `lo`, `si`) + dynamic confidence floor + top-2 margin guard
 - **Zero-WASM RPC contract** — import `@surmon/text-language-detector/contract` in caller Workers so 0 bytes of WASM/model enter your app bundle
@@ -21,7 +21,7 @@ pnpm add @surmon/text-language-detector
 
 > **Runtime support**: ESM-only (`"type": "module"`, Node.js `>=22`; CommonJS projects can use dynamic `await import('@surmon/text-language-detector/node')`). Verified on Node.js 22/24/25, Bun, and Deno (when using a local `node_modules` install on Deno, grant read access via `--allow-read`).
 
-### 1. Node.js / Bun / Deno (Out of the Box)
+### 1. Node.js / Bun / Deno / Vercel
 
 ```ts
 import { detect } from '@surmon/text-language-detector/node';
@@ -32,6 +32,8 @@ await detect('今日はとても良い天気ですね。'); // 'ja'
 await detect('https://github.com/surmon-china/text-language-detector'); // null
 ```
 
+Works identically inside **Vercel Node.js Functions**, AWS Lambda, or any Node-compatible serverless runtime — just import `detect` from `@surmon/text-language-detector/node` in your route handler.
+
 With domain-specific `ignoreTerms` (excluded from script-ratio checks and effective letter-count confidence bucketing, never stripped from the text passed to fastText):
 
 ```ts
@@ -41,9 +43,29 @@ await detect('Kubernetes Ingress สอนอะไร', {
 // 'th' (resolved immediately on the script fast path without loading WASM)
 ```
 
-### 2. Deploy Directly as a Cloudflare Worker Private RPC Service
+### 2. Browser / Web Worker (Vite, etc.)
 
-This repository ships with a secret-free `wrangler.jsonc` (`name: "text-language-detector"`, `workers_dev: false`, `preview_urls: false`, `fetch()` returns `404`).
+Runs 100% client-side in browsers (~950 KiB gzip total, zero backend API):
+
+```ts
+import { createDetector, createFastText, createLazyPredictor } from '@surmon/text-language-detector';
+import wasmUrl from '@surmon/text-language-detector/assets/fasttext.wasm?url';
+import modelUrl from '@surmon/text-language-detector/assets/lid.176.ftz?url';
+
+const detect = createDetector(
+  createLazyPredictor(async () => {
+    const [wasm, model] = await Promise.all([
+      WebAssembly.compileStreaming(fetch(wasmUrl)),
+      fetch(modelUrl).then((r) => r.arrayBuffer()),
+    ]);
+    return createFastText(wasm, model);
+  }),
+);
+```
+
+### 3. Cloudflare Worker (Private RPC Service)
+
+This repository includes a decoupled Worker deployment entry (`worker/index.ts` + `wrangler.jsonc` with `name: "text-language-detector"`, `workers_dev: false`, `preview_urls: false`, `fetch()` returns `404`).
 
 1. Deploy this repository into your Cloudflare account via **Workers Builds** (`pnpm deploy`), or run `pnpm deploy` locally.
 2. Bind it from any caller Worker in the **same Cloudflare account** via Service Binding:
@@ -74,21 +96,7 @@ const detected = await env.LANGUAGE_DETECTOR.detect(userText);
 const language = isDetectedLanguage(detected) ? detected : null;
 ```
 
-> **Self-hosting via npm `/worker`**: If you re-export `@surmon/text-language-detector/worker` from your own Worker project instead of deploying this repo directly, add a `Data` rule for `**/*.ftz` in your `wrangler.jsonc` (`"rules": [{ "type": "Data", "globs": ["**/*.ftz"], "fallthrough": true }]`). For local multi-Worker development, pass both configs to Wrangler (`wrangler dev -c caller/wrangler.jsonc -c detector/wrangler.jsonc`).
-
-### 3. Custom Runtime / Custom Loader
-
-Use the universal root entry when supplying your own `WebAssembly.Module` and `Uint8Array`:
-
-```ts
-import { createDetector, createFastText, createLazyPredictor } from '@surmon/text-language-detector';
-
-const detect = createDetector(createLazyPredictor(() => createFastText(wasmModule, modelBytes)));
-```
-
-### 4. Vercel (Node.js Function)
-
-See [`examples/vercel/`](./examples/vercel/) for a Vercel Node.js Function handler with strict JSON payload validation, HTTP-edge length/term limits, and optional Bearer token authentication.
+> **Using inside your own Worker directly**: Import `createDetector`, `createFastText`, `createLazyPredictor` from `@surmon/text-language-detector` along with static imports of `@surmon/text-language-detector/assets/fasttext.wasm` and `@surmon/text-language-detector/assets/lid.176.ftz`, and add `"rules": [{ "type": "Data", "globs": ["**/*.ftz"], "fallthrough": true }]` to your `wrangler.jsonc`. For local multi-Worker dev, pass both configs: `wrangler dev -c caller/wrangler.jsonc -c detector/wrangler.jsonc`.
 
 ---
 
@@ -98,10 +106,9 @@ See [`examples/vercel/`](./examples/vercel/) for a Vercel Node.js Function handl
 | :---------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------- | :---------------------: |
 | `@surmon/text-language-detector`                      | Universal core (`createDetector`, `createLazyPredictor`, `createFastText`, `languageOf`, `isDetectedLanguage`, `DEFAULT_DETECT_OPTIONS`) |           No            |
 | `@surmon/text-language-detector/contract`             | Zero-dependency RPC types, deeply frozen `DEFAULT_DETECT_OPTIONS`, & `isDetectedLanguage` guard (for caller Workers)                     |           No            |
-| `@surmon/text-language-detector/node`                 | Ready-to-use `detect()` & `createNodeDetector()` for Node.js / Bun / Deno                                                                | Loaded lazily from disk |
-| `@surmon/text-language-detector/worker`               | Cloudflare `WorkerEntrypoint` (`LanguageDetector`)                                                                                       |  Static Worker import   |
-| `@surmon/text-language-detector/assets/fasttext.wasm` | Raw vendored WASM binary                                                                                                                 |           Yes           |
-| `@surmon/text-language-detector/assets/lid.176.ftz`   | Raw vendored quantized model                                                                                                             |           Yes           |
+| `@surmon/text-language-detector/node`                 | Ready-to-use `detect()` & `createNodeDetector()` for Node.js / Bun / Deno / Vercel                                                       | Loaded lazily from disk |
+| `@surmon/text-language-detector/assets/fasttext.wasm` | Raw vendored WASM binary (for browsers, Cloudflare Workers, & custom loaders)                                                            |           Yes           |
+| `@surmon/text-language-detector/assets/lid.176.ftz`   | Raw vendored quantized model (for browsers, Cloudflare Workers, & custom loaders)                                                        |           Yes           |
 
 ---
 
@@ -138,7 +145,7 @@ High-accuracy language detection in JavaScript edge runtimes has long been stuck
 `text-language-detector` solves all five engineering pain points in ~180 lines of zero-dependency TypeScript:
 
 - **Deterministic `workerd` glue**: Reproducibly patches only the 3 Emscripten environment-branch checks at vendor time (`scripts/vendor.mjs`), verified by Git blob SHA-1 digests (`pnpm vendor:check`).
-- **Fail-fast instantiation & memory hygiene**: Supplies `instantiateWasm` synchronously (blocking Emscripten's `fetch` fallback), unlinks the temporary MEMFS `model.bin` right after `loadModel()` (~916 KiB reclaimed), and frees every C++ prediction vector in `finally`.
+- **Fail-fast instantiation & memory hygiene**: Instantiates the pre-compiled `WebAssembly.Module` asynchronously via `WebAssembly.instantiate` (compatible with browser main threads and `workerd` while blocking Emscripten's `fetch` fallback), unlinks the temporary MEMFS `model.bin` right after `loadModel()` (~916 KiB reclaimed), and frees every C++ prediction vector in `finally`.
 - **Lazy isolate-level sharing**: Concurrent requests share a single initialization promise; failed initializations are never cached so subsequent requests recover naturally.
 - **Historical label normalization**: Fixes fastText's Wikipedia label conflicts (`als` → `gsw`, preserves `sh`, abstains on deprecated `eml`) before `Intl.Locale` normalization.
 - **Conservative script fast path + abstention**: Resolves unambiguous single-language scripts without even instantiating WASM, strips paired quotes and optional domain terms (`scriptHint.ignoreTerms`) from script evidence, and returns `null` when confidence or top-2 margin is too weak.
@@ -257,7 +264,7 @@ All third-party binaries are committed verbatim with zero CDN dependency during 
 
 ```bash
 pnpm vendor:check   # Verify vendored assets offline
-pnpm test           # Run Node.js + Vercel handler + real Cloudflare Workers (workerd) test suites
+pnpm test           # Run Node.js + real Cloudflare Workers (workerd) test suites
 pnpm test:pack      # Pack the real npm tarball and smoke-test all exports in an isolated consumer project
 pnpm bench          # Reproduce local Node.js accuracy & latency smoke benchmark (fails on misses)
 pnpm build          # Build ESM + .d.ts package artifacts

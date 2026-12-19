@@ -2,10 +2,10 @@
 
 [English](./README.md) · **简体中文** · [AI 参考文档 (`llms.txt`)](./llms.txt) · [更新日志](./CHANGELOG.md)
 
-基于 **fastText WASM (`lid.176.ftz`)** 的零网络文本语言识别引擎——既可作为标准 npm 包在 Node.js / Bun / Deno 中直接调用，也可零配置部署为 **Cloudflare Worker 私有 RPC** 服务。
+基于 **fastText WASM (`lid.176.ftz`)** 的零网络文本语言识别引擎——既可作为通用 npm 包运行在 Node.js / Bun / Deno / Vercel / 浏览器，也可零配置部署为 **Cloudflare Worker 私有 RPC** 服务。
 
 - **覆盖 176 个上游模型标签**：内置量化模型 `lid.176.ftz`（约 916 KiB）
-- **原生适配 Edge / `workerd`**：无运行时网络请求、无动态 `WebAssembly.compile`、确定性 Emscripten 胶水适配
+- **全端 WebAssembly 原生运行**：零运行时网络请求，原生兼容 Node.js、Bun、Deno、浏览器 / Web Worker 与 Cloudflare Workers（`workerd`）
 - **亚毫秒级热推理**：Node.js 实测热均值约 `0.019 ms`（`pnpm bench`）；Cloudflare Service Binding 私有 RPC 热均值 `1.70 ms` / p95 `3 ms`
 - **克制拒识，绝不硬猜**：保守单语脚本快路径（`ja`、`ko`、`th`、`km`、`lo`、`si`）+ 动态置信度下限 + Top-2 分差守卫
 - **零 WASM 侵入的契约入口**：调用方 Worker 仅导入 `@surmon/text-language-detector/contract`，0 字节引擎与模型进入业务产物
@@ -21,7 +21,7 @@ pnpm add @surmon/text-language-detector
 
 > **运行时说明**：本包为纯 ESM（`"type": "module"`，要求 Node.js `>=22`；CommonJS 项目可通过动态 `await import('@surmon/text-language-detector/node')` 加载）。已在 Node.js 22/24/25、Bun 与 Deno 中实测通过（Deno 使用本地 `node_modules` 安装布局时需授予 `--allow-read` 文件读取权限）。
 
-### 1. Node.js / Bun / Deno（开箱即用）
+### 1. Node.js / Bun / Deno / Vercel
 
 ```ts
 import { detect } from '@surmon/text-language-detector/node';
@@ -32,6 +32,8 @@ await detect('今日はとても良い天気ですね。'); // 'ja'
 await detect('https://github.com/surmon-china/text-language-detector'); // null
 ```
 
+在 **Vercel Node.js Functions**、AWS Lambda 等任意 Node 兼容 Serverless 平台中用法完全一致，直接在接口处理函数中引入 `@surmon/text-language-detector/node` 即可。
+
 通过 `scriptHint.ignoreTerms` 可在计算脚本占比与置信度长度分桶时排除特定领域外来词（不会修改送入 fastText 的完整原文）：
 
 ```ts
@@ -41,9 +43,29 @@ await detect('Kubernetes Ingress สอนอะไร', {
 // 'th'（直接命中脚本快路径，零 WASM 触发）
 ```
 
-### 2. 直接部署为 Cloudflare Worker 私有 RPC 服务
+### 2. 浏览器 / Web Worker（Vite 等前端工程）
 
-仓库根目录已内置无密钥的 `wrangler.jsonc`（`name: "text-language-detector"`、`workers_dev: false`、`preview_urls: false`、`fetch()` 默认返回 `404`）。
+纯前端 100% 本地离线运行（总计约 950 KiB gzip，零后端接口依赖）：
+
+```ts
+import { createDetector, createFastText, createLazyPredictor } from '@surmon/text-language-detector';
+import wasmUrl from '@surmon/text-language-detector/assets/fasttext.wasm?url';
+import modelUrl from '@surmon/text-language-detector/assets/lid.176.ftz?url';
+
+const detect = createDetector(
+  createLazyPredictor(async () => {
+    const [wasm, model] = await Promise.all([
+      WebAssembly.compileStreaming(fetch(wasmUrl)),
+      fetch(modelUrl).then((r) => r.arrayBuffer()),
+    ]);
+    return createFastText(wasm, model);
+  }),
+);
+```
+
+### 3. Cloudflare Worker（私有 RPC 服务）
+
+本仓库在根目录独立维护了 Cloudflare Worker 部署入口（`worker/index.ts` 与 `wrangler.jsonc`，默认 `name: "text-language-detector"`、`workers_dev: false`、`preview_urls: false`、`fetch()` 返回 `404`）。
 
 1. 在 **Cloudflare Workers Builds** 中直接关联本仓库并配置部署命令 `pnpm deploy`（或在本地执行 `pnpm deploy`）。
 2. 在**同账号**调用方 Worker 的 `wrangler.jsonc` 中配置 Service Binding：
@@ -74,21 +96,7 @@ const detected = await env.LANGUAGE_DETECTOR.detect(userText);
 const language = isDetectedLanguage(detected) ? detected : null;
 ```
 
-> **通过 npm `/worker` 自托管说明**：如果你是在自己的 Worker 仓库中再导出 `@surmon/text-language-detector/worker` 而非直接部署本仓库，请在 `wrangler.jsonc` 中补上 `*.ftz` 的 Data 规则（`"rules": [{ "type": "Data", "globs": ["**/*.ftz"], "fallthrough": true }]`）。本地双 Worker 联调可直接传入双配置：`wrangler dev -c caller/wrangler.jsonc -c detector/wrangler.jsonc`。
-
-### 3. 自定义运行时 / 自定义加载器
-
-若在其他运行时自行加载 `WebAssembly.Module` 与模型字节，直接引入通用主入口即可：
-
-```ts
-import { createDetector, createFastText, createLazyPredictor } from '@surmon/text-language-detector';
-
-const detect = createDetector(createLazyPredictor(() => createFastText(wasmModule, modelBytes)));
-```
-
-### 4. Vercel（Node.js Function）
-
-参见 [`examples/vercel/`](./examples/vercel/) 中的 Vercel Node.js Function 示例（内置严格 JSON 入参校验、HTTP 边界长度/术语上限与可选 Bearer Token 鉴权）。
+> **在自有 Worker 中直接集成**：从 `@surmon/text-language-detector` 引入 `createDetector`、`createFastText`、`createLazyPredictor`，静态导入 `@surmon/text-language-detector/assets/fasttext.wasm` 与 `@surmon/text-language-detector/assets/lid.176.ftz`，并在 `wrangler.jsonc` 中配置 `"rules": [{ "type": "Data", "globs": ["**/*.ftz"], "fallthrough": true }]` 即可。本地双 Worker 联调可直接传入双配置：`wrangler dev -c caller/wrangler.jsonc -c detector/wrangler.jsonc`。
 
 ---
 
@@ -98,10 +106,9 @@ const detect = createDetector(createLazyPredictor(() => createFastText(wasmModul
 | :---------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------- | :----------------: |
 | `@surmon/text-language-detector`                      | 通用核心（`createDetector`、`createLazyPredictor`、`createFastText`、`languageOf`、`isDetectedLanguage`、`DEFAULT_DETECT_OPTIONS`） |         否         |
 | `@surmon/text-language-detector/contract`             | 零依赖 RPC 类型、深度冻结的 `DEFAULT_DETECT_OPTIONS` 与 `isDetectedLanguage` 守卫（面向调用方 Worker）                              |         否         |
-| `@surmon/text-language-detector/node`                 | Node.js / Bun / Deno 开箱即用入口（`detect()` / `createNodeDetector()`）                                                            |  从本地磁盘懒加载  |
-| `@surmon/text-language-detector/worker`               | Cloudflare `WorkerEntrypoint`（`LanguageDetector`）                                                                                 |  Worker 静态导入   |
-| `@surmon/text-language-detector/assets/fasttext.wasm` | 原始校验版 WASM 二进制                                                                                                              |         是         |
-| `@surmon/text-language-detector/assets/lid.176.ftz`   | 原始校验版量化模型                                                                                                                  |         是         |
+| `@surmon/text-language-detector/node`                 | Node.js / Bun / Deno / Vercel 开箱即用入口（`detect()` / `createNodeDetector()`）                                                   |  从本地磁盘懒加载  |
+| `@surmon/text-language-detector/assets/fasttext.wasm` | 原始校验版 WASM 二进制（供浏览器、Cloudflare Worker 与自定义加载器使用）                                                            |         是         |
+| `@surmon/text-language-detector/assets/lid.176.ftz`   | 原始校验版量化模型（供浏览器、Cloudflare Worker 与自定义加载器使用）                                                                |         是         |
 
 ---
 
@@ -138,7 +145,7 @@ const detect = createDetector(createLazyPredictor(() => createFastText(wasmModul
 `text-language-detector` 以不到 200 行零依赖 TypeScript 逐一化解上述问题：
 
 - **确定性 `workerd` 胶水适配**：仅在资产同步阶段改写 Emscripten 胶水中 3 处环境分支（`scripts/vendor.mjs`），全部二进制与胶水均以 Git blob SHA-1 离线校验（`pnpm vendor:check`）。
-- **快速失败与严格内存回收**：同步接管 `instantiateWasm`（彻底阻断异步 `fetch` 回退）；`loadModel()` 载入 C++ 堆后立即 `FS.unlink` 释放约 916 KiB MEMFS 副本；每次预测均在 `finally` 中显式释放 C++ vector。
+- **快速失败与严格内存回收**：基于已编译的 `WebAssembly.Module` 异步接管 `WebAssembly.instantiate`（原生兼容浏览器主线程与 `workerd`，同时彻底阻断异步 `fetch` 回退）；`loadModel()` 载入 C++ 堆后立即 `FS.unlink` 释放约 916 KiB MEMFS 副本；每次预测均在 `finally` 中显式释放 C++ vector。
 - **Isolate 级懒初始化复用**：并发请求共享同一初始化 Promise；初始化失败绝不缓存 rejected Promise，后续请求可自然恢复。
 - **历史标签修正与标准归一**：在交由 `Intl.Locale` 规范化之前，先行修正 `als` → `gsw`、保留 `sh`、拒识废弃码 `eml`。
 - **保守脚本快路径与明确拒识**：单一明确文字直接返回，无需触发 WASM 初始化；支持剥离成对引号与领域外来词（`scriptHint.ignoreTerms`）以校准脚本占比与有效长度分桶；证据不足时坦诚返回 `null`。
@@ -257,7 +264,7 @@ xychart-beta
 
 ```bash
 pnpm vendor:check   # 离线校验二进制与胶水哈希
-pnpm test           # 运行 Node.js、Vercel 示例与真实 Cloudflare Workers (workerd) 测试套件
+pnpm test           # 运行 Node.js 与真实 Cloudflare Workers (workerd) 测试套件
 pnpm test:pack      # 打包真实 npm tarball 并在隔离目录验证所有导出入口与资产
 pnpm bench          # 复现本地 Node.js 准确率与延迟回归基线（有未命中则失败退出）
 pnpm build          # 构建 ESM 与 .d.ts npm 产物

@@ -28,11 +28,12 @@ try {
     stdio: 'inherit',
   });
 
-  // 3. Verify no dangling .d.ts.map files and all expected .d.ts declarations exist.
-  for (const dts of ['index.d.ts', 'contract.d.ts', 'node.d.ts', 'worker.d.ts']) {
+  // 3. Verify no dangling .d.ts.map files, no worker deployment entry, and all expected .d.ts declarations exist.
+  for (const dts of ['index.d.ts', 'contract.d.ts', 'node.d.ts']) {
     assert.ok(existsSync(join(pkgInstallDir, 'dist', dts)), `missing dist/${dts}`);
     assert.ok(!existsSync(join(pkgInstallDir, 'dist', `${dts}.map`)), `unexpected dangling dist/${dts}.map`);
   }
+  assert.ok(!existsSync(join(pkgInstallDir, 'dist', 'worker.js')), 'worker deployment entry must not be in dist/');
 
   // 4. Execute a real ESM consumer script against the unpacked package.
   const verifyScript = `

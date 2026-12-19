@@ -9,10 +9,13 @@
     "verbatimModuleSyntax": true,
     "skipLibCheck": true,
     "noEmit": true,
-    "types": ["node"],
-    "paths": {
-      "@surmon/text-language-detector/node": ["./src/node.ts"]
-    }
+    "types": ["node"]
   },
-  "include": ["src/**/*.ts", "test/**/*.ts", "vendor/fasttext.worker.d.ts", "worker-configuration.d.ts"]
+  "include": [
+    "src/**/*.ts",
+    "worker/**/*.ts",
+    "test/**/*.ts",
+    "vendor/fasttext.worker.d.ts",
+    "worker-configuration.d.ts"
+  ]
 }

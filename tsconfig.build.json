@@ -8,6 +8,6 @@
     "noEmit": false,
     "types": ["node"]
   },
-  "include": ["src/**/*.ts", "types/worker-shims.d.ts", "vendor/fasttext.worker.d.ts"],
-  "exclude": ["test"]
+  "include": ["src/**/*.ts", "vendor/fasttext.worker.d.ts"],
+  "exclude": ["test", "worker"]
 }

@@ -1,22 +1,21 @@
 # text-language-detector
 
-> Zero-network text language detector powered by fastText WASM (`lid.176.ftz`) — works as an npm package (Node.js / Bun / Deno / custom runtimes) or a directly deployable Cloudflare Worker private RPC service.
+> Zero-network text language detector powered by fastText WASM (`lid.176.ftz`) — works as a universal npm package (Node.js / Bun / Deno / Vercel / Browser) or a directly deployable Cloudflare Worker private RPC service.
 
 ## Summary
 
 - **npm Package**: `@surmon/text-language-detector` (ESM-only)
 - **Repository**: https://github.com/surmon-china/text-language-detector
 - **Engine**: Vendored `fasttext.wasm` + quantized `lid.176.ftz` (176 upstream labels, ~916 KiB model, ~953 KiB gzip Worker upload).
-- **Runtime guarantees**: Zero runtime network fetches, zero dynamic `WebAssembly.compile` on Workers, MEMFS model buffer unlinked immediately after C++ heap load (~916 KiB reclaimed), explicit C++ vector `delete()` in `finally`, deeply frozen `DEFAULT_DETECT_OPTIONS`, conservative single-language script fast path (`ja`, `ko`, `th`, `km`, `lo`, `si`) that bypasses WASM lazy init, and dynamic confidence + top-2 margin abstention (`null`).
+- **Runtime guarantees**: Zero runtime network fetches, zero dynamic `WebAssembly.compile` on Workers, asynchronous `WebAssembly.instantiate(module, imports)` compatible with browser main threads / Web Workers / Node.js / `workerd`, MEMFS model buffer unlinked immediately after C++ heap load (~916 KiB reclaimed), explicit C++ vector `delete()` in `finally`, deeply frozen `DEFAULT_DETECT_OPTIONS`, conservative single-language script fast path (`ja`, `ko`, `th`, `km`, `lo`, `si`) that bypasses WASM lazy init, and dynamic confidence + top-2 margin abstention (`null`).
 - **Licensing**: `(MIT AND CC-BY-SA-3.0)` — source code and wrapper are MIT; bundled `lid.176.ftz` model weights are CC BY-SA 3.0 (see `vendor/NOTICE.md`).
 
 ## Package Exports
 
-- `@surmon/text-language-detector` — Universal core (`createDetector`, `createLazyPredictor`, `createFastText`, `languageOf`, `isDetectedLanguage`, `DEFAULT_DETECT_OPTIONS`, and all TypeScript types). Imports zero WASM/model bytes.
+- `@surmon/text-language-detector` — Universal core (`createDetector`, `createLazyPredictor`, `createFastText`, `languageOf`, `isDetectedLanguage`, `DEFAULT_DETECT_OPTIONS`, and all TypeScript types). Imports zero WASM/model bytes; works in browsers, Web Workers, Cloudflare Workers, and Node.js.
 - `@surmon/text-language-detector/contract` — Zero-dependency pure types (`DetectedLanguage`, `DetectOptions`, `ConfidenceFloorOptions`, `ScriptHintOptions`, `LanguageDetectorService`), deeply frozen `DEFAULT_DETECT_OPTIONS`, and `isDetectedLanguage` guard. Use this in RPC caller Workers so 0 bytes of engine/WASM enter the caller bundle.
-- `@surmon/text-language-detector/node` — Out-of-the-box `detect(text, options?)` and `createNodeDetector()` for Node.js (`>=22`), Bun, and Deno (lazily reads bundled `vendor/fasttext.wasm` and `vendor/lid.176.ftz` from disk; Deno requires `--allow-read` for `node_modules`).
-- `@surmon/text-language-detector/worker` — Cloudflare Workers `WorkerEntrypoint` (`LanguageDetector`) + default `fetch()` returning `404` (private RPC only). Requires a `Data` rule for `**/*.ftz` in `wrangler.jsonc`.
-- `@surmon/text-language-detector/assets/fasttext.wasm` & `@surmon/text-language-detector/assets/lid.176.ftz` — Raw vendored binaries for custom loaders.
+- `@surmon/text-language-detector/node` — Out-of-the-box `detect(text, options?)` and `createNodeDetector()` for Node.js (`>=22`), Bun, Deno, Vercel Node Functions, and AWS Lambda (lazily reads bundled `vendor/fasttext.wasm` and `vendor/lid.176.ftz` from disk; Deno requires `--allow-read` for `node_modules`).
+- `@surmon/text-language-detector/assets/fasttext.wasm` & `@surmon/text-language-detector/assets/lid.176.ftz` — Raw vendored binaries for browsers, custom loaders, and Cloudflare Workers.
 
 ## API Contract
 
@@ -51,7 +50,7 @@ export function isDetectedLanguage(value: unknown): value is DetectedLanguage;
 
 ## Quick Usage
 
-### Node.js / Bun / Deno
+### Node.js / Bun / Deno / Vercel
 
 ```ts
 import { detect } from '@surmon/text-language-detector/node';
@@ -61,9 +60,27 @@ await detect('今日はとても良い天気ですね。'); // 'ja'
 await detect('https://example.com'); // null
 ```
 
+### Browser / Web Worker (Vite)
+
+```ts
+import { createDetector, createFastText, createLazyPredictor } from '@surmon/text-language-detector';
+import wasmUrl from '@surmon/text-language-detector/assets/fasttext.wasm?url';
+import modelUrl from '@surmon/text-language-detector/assets/lid.176.ftz?url';
+
+const detect = createDetector(
+  createLazyPredictor(async () => {
+    const [wasm, model] = await Promise.all([
+      WebAssembly.compileStreaming(fetch(wasmUrl)),
+      fetch(modelUrl).then((r) => r.arrayBuffer()),
+    ]);
+    return createFastText(wasm, model);
+  }),
+);
+```
+
 ### Cloudflare Worker Private RPC (Service Binding)
 
-Deploy this repository directly via Cloudflare Workers Builds (`pnpm deploy`, `wrangler.jsonc` ships with `name: "text-language-detector"`, `workers_dev: false`, `preview_urls: false`, and `*.ftz` Data rule).
+Deploy this repository directly via Cloudflare Workers Builds (`pnpm deploy`, `wrangler.jsonc` points to `worker/index.ts` with `name: "text-language-detector"`, `workers_dev: false`, `preview_urls: false`, and `*.ftz` Data rule).
 
 Bind in the caller Worker's `wrangler.jsonc`:
 
@@ -92,7 +109,7 @@ const safeLang = isDetectedLanguage(lang) ? lang : null;
 
 ## Important Constraints for AI Agents
 
-1. **Always import from `@surmon/text-language-detector/contract`** inside RPC consumer Workers — never import `@surmon/text-language-detector/node` inside a Cloudflare Worker.
+1. **Always import from `@surmon/text-language-detector/contract`** inside RPC consumer Workers — never import `@surmon/text-language-detector/node` inside a Cloudflare Worker or browser.
 2. **Keep `DetectOptions` pure JSON** — no functions or `RegExp` instances (ensures 100% compatibility with Cloudflare Worker RPC).
 3. **Domain-specific pre-filtering belongs in the caller** — reject app-specific IDs, codes, or standalone domain terms before calling `detect()` (saves an RPC round trip). Use `scriptHint.ignoreTerms` when domain loanwords appear inside natural-language sentences (note: `ignoreTerms` affects both script ratios and effective letter-count confidence bucketing, while leaving fastText input intact).
 4. **Abstention is intentional** — `null` means insufficient evidence (too short, URL/noise, below confidence floor, or top-2 margin < `minMargin`). Do not force a fallback guess into analytics; handle `null` explicitly.

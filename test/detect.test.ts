@@ -213,4 +213,30 @@ describe('createLazyPredictor', () => {
     expect(second).toBe(predict);
     expect(load).toHaveBeenCalledTimes(2);
   });
+
+  it('rejects cleanly without unhandled rejection when given a mismatched WASM module and allows retry', async () => {
+    const { createFastText } = await import('../src/fasttext.js');
+    // Valid minimal 8-byte WebAssembly module with no fastText exports.
+    const emptyWasm = await WebAssembly.compile(new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]));
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+
+    try {
+      let attempt = 0;
+      const fallbackPredict = () => [{ language: 'en', score: 0.99 }];
+      const lazy = createLazyPredictor(async () => {
+        attempt += 1;
+        if (attempt === 1) return createFastText(emptyWasm, new Uint8Array());
+        return fallbackPredict;
+      });
+
+      await expect(lazy()).rejects.toThrow();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(unhandled).toEqual([]);
+      expect(await lazy()).toBe(fallbackPredict);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
 });

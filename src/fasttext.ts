@@ -44,8 +44,9 @@ export function languageOf(label: string): string {
  * Instantiate the vendored fastText WASM engine from a compiled `WebAssembly.Module`
  * and quantized model bytes (`lid.176.ftz`).
  *
- * Performs zero network I/O and zero dynamic compilation:
- * - Intercepts synchronous `instantiateWasm` failures to block Emscripten's async `fetch` fallback.
+ * Performs zero network I/O and zero dynamic compilation across Node.js, browsers, and workerd:
+ * - Instantiates the pre-compiled `WebAssembly.Module` asynchronously (compatible with browser main threads
+ *   as well as `workerd`), rejecting fail-fast to block Emscripten's async `fetch` fallback.
  * - Unlinks the temporary MEMFS `model.bin` immediately after `loadModel` copies weights into C++ heap (~916 KiB saved).
  * - Explicitly frees the C++ prediction vector in `finally` on every call.
  */
@@ -54,14 +55,10 @@ export async function createFastText(wasm: WebAssembly.Module, model: ArrayBuffe
   const core = await Promise.race([
     initialize({
       instantiateWasm(imports, receive) {
-        try {
-          const instance = new WebAssembly.Instance(wasm, imports);
-          receive(instance, wasm);
-          return instance.exports;
-        } catch (error) {
-          failed.reject(error);
-          return {};
-        }
+        WebAssembly.instantiate(wasm, imports)
+          .then((instance) => receive(instance, wasm))
+          .catch((error) => failed.reject(error));
+        return {};
       },
       print: () => {},
       printErr: () => {},

@@ -1,9 +1,14 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
+import {
+  createDetector,
+  createFastText,
+  createLazyPredictor,
+  type DetectedLanguage,
+  type DetectOptions,
+  type LanguageDetectorService,
+} from '../src/index.js';
 import wasm from '../vendor/fasttext.wasm';
 import model from '../vendor/lid.176.ftz';
-import type { DetectedLanguage, DetectOptions, LanguageDetectorService } from './contract.js';
-import { createDetector, createLazyPredictor } from './detect.js';
-import { createFastText } from './fasttext.js';
 
 // Lazily initialized once per isolate; zero network I/O and zero per-request state.
 // Failed initializations are not cached, allowing subsequent requests to recover naturally.
