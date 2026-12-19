@@ -1,0 +1,7 @@
+# Third-Party Artifacts
+
+- **fastText C++ library**: Copyright (c) 2016-present Facebook, Inc.; licensed under the MIT License (see `LICENSE.fasttext.txt`). https://github.com/facebookresearch/fastText
+- **fasttext.wasm.js**: Copyright (c) 2023 Yuns; licensed under the MIT License (see `LICENSE.fasttext.wasm.js.txt`). Pinned upstream commit `72c72a1462074ea465351596571a4cd87a5f2434`. https://github.com/yunsii/fasttext.wasm.js/tree/72c72a1462074ea465351596571a4cd87a5f2434
+- **lid.176.ftz**: Pretrained quantized fastText language identification model by Facebook AI Research, trained on Wikipedia, Tatoeba, and SETimes; distributed under [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/). [Original model documentation](https://fasttext.cc/docs/en/language-identification.html). Model bytes are unmodified. The MIT license of this package's source code and WASM wrapper does not alter the CC BY-SA 3.0 license of the pretrained model weights.
+
+`fasttext.worker.js` is derived from the pinned upstream common Emscripten glue via `scripts/vendor.mjs`. Only three deterministic environment-detection branches are adapted so the glue runs cleanly in `workerd` as well as Node.js. Both `fasttext.wasm` and `lid.176.ftz` are committed verbatim with zero runtime patching or network fetches. Run `pnpm vendor:check` to verify exact Git blob SHA-1 digests against upstream, or `pnpm vendor:refresh` to reproduce the vendored assets from the pinned commit.

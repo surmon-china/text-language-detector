@@ -1,0 +1,100 @@
+# text-language-detector
+
+> Zero-network text language detector powered by fastText WASM (`lid.176.ftz`) — works as an npm package (Node.js / Bun / Deno / custom runtimes) or a directly deployable Cloudflare Worker private RPC service.
+
+## Summary
+
+- **npm Package**: `@surmon/text-language-detector` (ESM-only)
+- **Repository**: https://github.com/surmon-china/text-language-detector
+- **Engine**: Vendored `fasttext.wasm` + quantized `lid.176.ftz` (176 upstream labels, ~916 KiB model, ~953 KiB gzip Worker upload).
+- **Runtime guarantees**: Zero runtime network fetches, zero dynamic `WebAssembly.compile` on Workers, MEMFS model buffer unlinked immediately after C++ heap load (~916 KiB reclaimed), explicit C++ vector `delete()` in `finally`, deeply frozen `DEFAULT_DETECT_OPTIONS`, conservative single-language script fast path (`ja`, `ko`, `th`, `km`, `lo`, `si`) that bypasses WASM lazy init, and dynamic confidence + top-2 margin abstention (`null`).
+- **Licensing**: `(MIT AND CC-BY-SA-3.0)` — source code and wrapper are MIT; bundled `lid.176.ftz` model weights are CC BY-SA 3.0 (see `vendor/NOTICE.md`).
+
+## Package Exports
+
+- `@surmon/text-language-detector` — Universal core (`createDetector`, `createLazyPredictor`, `createFastText`, `languageOf`, `isDetectedLanguage`, `DEFAULT_DETECT_OPTIONS`, and all TypeScript types). Imports zero WASM/model bytes.
+- `@surmon/text-language-detector/contract` — Zero-dependency pure types (`DetectedLanguage`, `DetectOptions`, `ConfidenceFloorOptions`, `ScriptHintOptions`, `LanguageDetectorService`), deeply frozen `DEFAULT_DETECT_OPTIONS`, and `isDetectedLanguage` guard. Use this in RPC caller Workers so 0 bytes of engine/WASM enter the caller bundle.
+- `@surmon/text-language-detector/node` — Out-of-the-box `detect(text, options?)` and `createNodeDetector()` for Node.js (`>=22`), Bun, and Deno (lazily reads bundled `vendor/fasttext.wasm` and `vendor/lid.176.ftz` from disk; Deno requires `--allow-read` for `node_modules`).
+- `@surmon/text-language-detector/worker` — Cloudflare Workers `WorkerEntrypoint` (`LanguageDetector`) + default `fetch()` returning `404` (private RPC only). Requires a `Data` rule for `**/*.ftz` in `wrangler.jsonc`.
+- `@surmon/text-language-detector/assets/fasttext.wasm` & `@surmon/text-language-detector/assets/lid.176.ftz` — Raw vendored binaries for custom loaders.
+
+## API Contract
+
+```ts
+export type DetectedLanguage = string; // Normalized 2–3 letter lowercase BCP-47 primary subtag (never und/mul/zxx)
+
+export interface DetectOptions {
+  minLetters?: number;      // Default: 2 (minimum Unicode letters before attempting detection)
+  maxLength?: number;       // Default: 2048 (clamped to [1, 65536])
+  minMargin?: number;       // Default: 0.15 (top1 - top2)
+  confidenceFloor?: {
+    short?: number;         // <= 5 effective Unicode letters, default: 0.70
+    medium?: number;        // 6–15 effective Unicode letters, default: 0.50
+    long?: number;          // > 15 effective Unicode letters, default: 0.35
+  };
+  scriptHint?: boolean | {
+    minChars?: number;      // Default: 3 (minimum word & dominant script chars)
+    minRatio?: number;      // Default: 0.58 (minimum share of dominant script)
+    minCjkChars?: number;   // Default: 2 (independent Kana or Hangul chars)
+    minCjkRatio?: number;   // Default: 0.15 (share within Kana+Han or Hangul+Han)
+    ignoreTerms?: readonly string[]; // Excluded from script-ratio measurement AND confidence letter-count bucketing, never from fastText input
+  };
+  ignoreUrls?: boolean;     // Default: true (reject standalone http(s):// or www. URLs as null)
+}
+
+export interface LanguageDetectorService {
+  detect(text: string, options?: DetectOptions): Promise<DetectedLanguage | null>;
+}
+
+export function isDetectedLanguage(value: unknown): value is DetectedLanguage;
+```
+
+## Quick Usage
+
+### Node.js / Bun / Deno
+
+```ts
+import { detect } from '@surmon/text-language-detector/node';
+
+await detect('How does WebAssembly run inside Cloudflare Workers?'); // 'en'
+await detect('今日はとても良い天気ですね。'); // 'ja'
+await detect('https://example.com'); // null
+```
+
+### Cloudflare Worker Private RPC (Service Binding)
+
+Deploy this repository directly via Cloudflare Workers Builds (`pnpm deploy`, `wrangler.jsonc` ships with `name: "text-language-detector"`, `workers_dev: false`, `preview_urls: false`, and `*.ftz` Data rule).
+
+Bind in the caller Worker's `wrangler.jsonc`:
+
+```jsonc
+{
+  "services": [
+    {
+      "binding": "LANGUAGE_DETECTOR",
+      "service": "text-language-detector",
+      "entrypoint": "LanguageDetector"
+    }
+  ]
+}
+```
+
+Call from the caller Worker (import types/guard from `/contract` only):
+
+```ts
+import { isDetectedLanguage, type LanguageDetectorService } from '@surmon/text-language-detector/contract';
+
+const lang = await env.LANGUAGE_DETECTOR.detect(userText, {
+  scriptHint: { ignoreTerms: ['Kubernetes', 'Ingress'] },
+});
+const safeLang = isDetectedLanguage(lang) ? lang : null;
+```
+
+## Important Constraints for AI Agents
+
+1. **Always import from `@surmon/text-language-detector/contract`** inside RPC consumer Workers — never import `@surmon/text-language-detector/node` inside a Cloudflare Worker.
+2. **Keep `DetectOptions` pure JSON** — no functions or `RegExp` instances (ensures 100% compatibility with Cloudflare Worker RPC).
+3. **Domain-specific pre-filtering belongs in the caller** — reject app-specific IDs, codes, or standalone domain terms before calling `detect()` (saves an RPC round trip). Use `scriptHint.ignoreTerms` when domain loanwords appear inside natural-language sentences (note: `ignoreTerms` affects both script ratios and effective letter-count confidence bucketing, while leaving fastText input intact).
+4. **Abstention is intentional** — `null` means insufficient evidence (too short, URL/noise, below confidence floor, or top-2 margin < `minMargin`). Do not force a fallback guess into analytics; handle `null` explicitly.
+5. **Model coverage & limitations** — `lid.176.ftz` covers 176 upstream labels (`eml` is abstained as `und`; labels are normalized via `Intl.Locale`). Languages absent from the model (e.g. Pali `pi`) or transliterated text are classified as the dominant language of their script.
+6. **Cloudflare Free Plan note** — In historical POC tests, cold WASM + model initialization took ~45 ms CPU (once per isolate), whereas Cloudflare Workers Free plan documents a 10 ms CPU limit; Paid/Standard plan is recommended for production Workers.

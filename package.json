@@ -1,0 +1,95 @@
+{
+  "name": "@surmon/text-language-detector",
+  "version": "1.0.0",
+  "description": "Zero-network text language detector powered by fastText WASM — works as an npm package or Cloudflare Worker RPC.",
+  "keywords": [
+    "language-detection",
+    "language-detector",
+    "language-identification",
+    "lid",
+    "fasttext",
+    "wasm",
+    "cloudflare-workers",
+    "workerd",
+    "edge",
+    "nlp",
+    "bcp47",
+    "typescript"
+  ],
+  "homepage": "https://github.com/surmon-china/text-language-detector",
+  "license": "(MIT AND CC-BY-SA-3.0)",
+  "author": {
+    "name": "Surmon",
+    "url": "https://github.com/surmon-china"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/surmon-china/text-language-detector"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./contract": {
+      "types": "./dist/contract.d.ts",
+      "import": "./dist/contract.js"
+    },
+    "./node": {
+      "types": "./dist/node.d.ts",
+      "import": "./dist/node.js"
+    },
+    "./worker": {
+      "types": "./dist/worker.d.ts",
+      "import": "./dist/worker.js"
+    },
+    "./assets/fasttext.wasm": "./vendor/fasttext.wasm",
+    "./assets/lid.176.ftz": "./vendor/lid.176.ftz"
+  },
+  "files": [
+    "dist",
+    "vendor",
+    "llms.txt",
+    "LICENSE",
+    "README.md",
+    "README.zh-CN.md"
+  ],
+  "scripts": {
+    "dev": "wrangler dev",
+    "build": "pnpm vendor:check && rm -rf dist && tsc -p tsconfig.build.json",
+    "build:worker": "pnpm vendor:check && wrangler deploy --dry-run --outdir=.wrangler/dist",
+    "deploy": "pnpm vendor:check && wrangler deploy",
+    "lint": "biome check .",
+    "lint:fix": "biome check --write .",
+    "format": "biome format --write .",
+    "typecheck": "pnpm cf-typegen && tsc --noEmit && tsc -p tsconfig.build.json --noEmit",
+    "cf-typegen": "wrangler types --strict-vars=false",
+    "test": "pnpm vendor:check && pnpm test:node && pnpm test:worker",
+    "test:node": "vitest run --config vitest.node.config.ts",
+    "test:worker": "vitest run --config vitest.worker.config.ts",
+    "test:pack": "pnpm build && node scripts/smoke-pack.mjs",
+    "bench": "pnpm build && node bench/run.mjs",
+    "vendor:check": "node scripts/vendor.mjs",
+    "vendor:refresh": "node scripts/vendor.mjs --refresh",
+    "prepublishOnly": "pnpm lint && pnpm typecheck && pnpm test && pnpm test:pack"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.5.15",
+    "@cloudflare/vitest-plugin": "^1.1.3",
+    "@types/node": "^25.x",
+    "typescript": "^6.0.3",
+    "vitest": "^4.x",
+    "wrangler": "^4.145.0"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "packageManager": "pnpm@11.28.2",
+  "publishConfig": {
+    "access": "public"
+  }
+}
